@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Highway Chase: Level Progression</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #0d0d0d;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: white;
+            user-select: none;
+        }
+
+        #gameContainer {
+            position: relative;
+            box-shadow: 0 0 60px rgba(0, 0, 0, 0.8);
+            border: 5px solid #333;
+        }
+
+        canvas {
+            display: block;
+            background-color: #222;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+        }
+
+        /* HUD */
+        #hud {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            pointer-events: none;
+            text-align: left;
+        }
+
+        .hud-text {
+            font-size: 20px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px black;
+            color: #fff;
+            margin-bottom: 5px;
+        }
+
+        #levelIndicator { color: #44ff44; }
+        #scoreIndicator { color: #ffcc00; }
+
+        /* Level Up Pop-up */
+        #levelUpMsg {
+            position: absolute;
+            top: 30%;
+            width: 100%;
+            text-align: center;
+            font-size: 40px;
+            font-weight: 900;
+            color: #44ff44;
+            text-shadow: 0 0 20px #000;
+            opacity: 0;
+            transition: opacity 0.5s, transform 0.5s;
+            transform: scale(0.5);
+        }
+        #levelUpMsg.show {
+            opacity: 1;
+            transform: scale(1.2);
+        }
+
+        /* Menus */
+        .menu {
+            background: rgba(15, 15, 20, 0.95);
+            padding: 40px;
+            border-radius: 12px;
+            border: 2px solid #555;
+            pointer-events: auto;
+            max-width: 300px;
+        }
+
+        .hidden { display: none !important; }
+
+        h1 { margin: 0 0 15px 0; color: #ff4444; text-transform: uppercase; letter-spacing: 2px; font-size: 28px; }
+        p { margin-bottom: 25px; color: #bbb; line-height: 1.5; font-size: 14px; }
+        
+        button {
+            background: linear-gradient(to bottom, #2288ff, #0044aa);
+            border: none;
+            padding: 15px 40px;
+            color: white;
+            font-size: 18px;
+            font-weight: bold;
+            cursor: pointer;
+            border-radius: 6px;
+            transition: transform 0.1s, box-shadow 0.2s;
+            box-shadow: 0 4px 15px rgba(0, 100, 255, 0.4);
+            width: 100%;
+        }
+
+        button:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(0, 100, 255, 0.6); }
+        button:active { transform: translateY(1px); }
+
+    </style>
+</head>
+<body>
+
+    <div id="gameContainer">
+        <canvas id="gameCanvas" width="450" height="700"></canvas>
+        
+        <div id="hud">
+            <div id="levelIndicator" class="hud-text">LEVEL 1</div>
+            <div id="scoreIndicator" class="hud-text">SCORE: 0</div>
+        </div>
+
+        <div id="levelUpMsg">LEVEL UP!</div>
+        
+        <div id="ui-layer">
+            <div id="startScreen" class="menu">
+                <h1>Career Mode</h1>
+                <p>Survive traffic from <strong>Level 1</strong> to <strong>Level 10</strong>.</p>
+                <p>Reach Level 10 for Infinite Score Attack.</p>
+                <button onclick="startGame()">Start Engine</button>
+            </div>
+            <div id="gameOverScreen" class="menu hidden">
+                <h1>Crashed!</h1>
+                <p id="finalStats">Level reached: 1<br>Score: 0</p>
+                <button onclick="startGame()">Try Again</button>
+            </div>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const levelEl = document.getElementById('levelIndicator');
+    const scoreEl = document.getElementById('scoreIndicator');
+    const levelUpEl = document.getElementById('levelUpMsg');
+    const startScreen = document.getElementById('startScreen');
+    const gameOverScreen = document.getElementById('gameOverScreen');
+    const finalStatsEl = document.getElementById('finalStats');
+
+    // --- Game Config ---
+    let gameRunning = false;
+    let score = 0;
+    let level = 1;
+    let baseSpeed = 5; 
+    let laneOffset = 0;
+    let animationId;
+    let keys = { ArrowLeft: false, ArrowRight: false };
+
+    // Points needed per level
+    const POINTS_PER_LEVEL = 500; 
+
+    // Entity Definitions
+    const player = {
+        x: 200,
+        y: 550,
+        width: 50,
+        height: 90,
+        speed: 7,
+        color: 'red'
+    };
+
+    let enemies = [];
+
+    // --- Input ---
+    document.addEventListener('keydown', (e) => { if(keys.hasOwnProperty(e.code)) keys[e.code] = true; });
+    document.addEventListener('keyup', (e) => { if(keys.hasOwnProperty(e.code)) keys[e.code] = false; });
+
+    // --- Graphics Engine (Realistic Cars) ---
+    function drawCar(x, y, width, height, type) {
+        ctx.save();
+        
+        // Define Colors based on Type
+        let bodyDark, bodyLight, glassColor;
+        let isCop = type === 'cop';
+        let isTaxi = type === 'taxi';
+
+        if (type === 'red') { // Player
+            bodyDark = '#8b0000'; bodyLight = '#ff4d4d'; glassColor = '#111';
+        } else if (isCop) {
+            bodyDark = '#000'; bodyLight = '#222'; glassColor = '#000';
+        } else if (isTaxi) {
+            bodyDark = '#b8860b'; bodyLight = '#ffd700'; glassColor = '#223';
+        } else { // Civilian
+            bodyDark = '#444'; bodyLight = '#aaa'; glassColor = '#223';
+        }
+
+        // Shadow
+        ctx.shadowColor = "rgba(0,0,0,0.5)";
+        ctx.shadowBlur = 10;
+        ctx.shadowOffsetX = 5; 
+        ctx.shadowOffsetY = 5;
+
+        // Body Gradient
+        let grad = ctx.createLinearGradient(x, y, x + width, y);
+        grad.addColorStop(0, bodyDark);
+        grad.addColorStop(0.2, bodyLight);
+        grad.addColorStop(0.5, bodyDark);
+        grad.addColorStop(0.8, bodyLight);
+        grad.addColorStop(1, bodyDark);
+        ctx.fillStyle = grad;
+
+        // Draw Shape
+        let r = 8;
+        ctx.beginPath();
+        ctx.roundRect(x, y, width, height, r);
+        ctx.fill();
+
+        // Reset shadow for details
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 0;
+
+        // Windows
+        ctx.fillStyle = glassColor;
+        let inset = 6;
+        let glassH = height * 0.18;
+        // Front
+        ctx.fillRect(x + inset, y + height*0.22, width - inset*2, glassH);
+        // Rear
+        ctx.fillRect(x + inset, y + height*0.72, width - inset*2, glassH);
+
+        // Roof
+        ctx.fillStyle = grad; 
+        ctx.fillRect(x + inset + 1, y + height*0.22 + glassH, width - (inset*2) - 2, height*0.32);
+
+        // Lights
+        // Headlights
+        ctx.fillStyle = '#fff';
+        ctx.shadowColor = '#fff';
+        ctx.shadowBlur = 6;
+        ctx.fillRect(x + 5, y + 2, 8, 4);
+        ctx.fillRect(x + width - 13, y + 2, 8, 4);
+
+        // Taillights
+        ctx.fillStyle = '#f00';
+        ctx.shadowColor = '#f00';
+        ctx.fillRect(x + 5, y + height - 6, 8, 4);
+        ctx.fillRect(x + width - 13, y + height - 6, 8, 4);
+
+        // Cop Lights
+        if(isCop) {
+            const tick = Math.floor(Date.now() / 150);
+            if(tick % 2 === 0) {
+                ctx.fillStyle = 'blue';
+                ctx.fillRect(x + 10, y + height * 0.4, 15, 5);
+            } else {
+                ctx.fillStyle = 'red';
+                ctx.fillRect(x + width - 25, y + height * 0.4, 15, 5);
+            }
+        }
+        
+        // Taxi sign
+        if(isTaxi) {
+            ctx.fillStyle = '#333';
+            ctx.fillRect(x + width/2 - 6, y + height * 0.45, 12, 6);
+            ctx.fillStyle = '#ffaa00'; // lit up
+            ctx.fillRect(x + width/2 - 4, y + height * 0.45 + 1, 8, 4);
+        }
+
+        ctx.restore();
+    }
+
+    // --- Logic ---
+
+    function getLevelParams(lvl) {
+        // Infinite mode (Lvl 10+) caps difficulty here
+        if (lvl >= 10) return { speed: 12, spawnRate: 20, copChance: 0.4, taxiChance: 0.3 };
+        
+        // Progression Curve
+        // Speed: Starts at 5, goes up to 11
+        // SpawnRate: Lower number is faster spawning. Starts 60, goes to 25.
+        return {
+            speed: 5 + (lvl * 0.7),
+            spawnRate: Math.max(25, 60 - (lvl * 4)),
+            copChance: lvl > 5 ? 0.2 + ((lvl-5) * 0.05) : 0, // Cops start level 6
+            taxiChance: lvl > 2 ? 0.2 + ((lvl-2) * 0.05) : 0  // Taxis start level 3
+        };
+    }
+
+    function spawnEnemy() {
+        const laneWidth = canvas.width / 4;
+        const lane = Math.floor(Math.random() * 4);
+        const enemyX = (lane * laneWidth) + (laneWidth / 2) - (player.width / 2);
+        
+        const params = getLevelParams(level);
+        let type = 'civilian';
+        let speedBonus = 0;
+        let weave = 0;
+
+        const roll = Math.random();
+
+        // Determine Car Type based on Level chances
+        if (roll < params.copChance) {
+            type = 'cop';
+            speedBonus = 5; 
+            weave = 0.5; // Slight aggressive swerve
+        } else if (roll < params.copChance + params.taxiChance) {
+            type = 'taxi';
+            speedBonus = 2;
+            weave = 1.5; // Drunk driver
+        }
+
+        enemies.push({
+            x: enemyX,
+            y: -100,
+            width: 50,
+            height: 90,
+            type: type,
+            speedOffset: speedBonus,
+            weaveSpeed: weave,
+            weaveDir: Math.random() > 0.5 ? 1 : -1,
+            laneCenter: enemyX
+        });
+    }
+
+    function showLevelUp() {
+        levelUpEl.innerText = level >= 10 ? "INFINITE MODE" : "LEVEL " + level;
+        levelUpEl.classList.add('show');
+        setTimeout(() => levelUpEl.classList.remove('show'), 2000);
+    }
+
+    function update() {
+        if (!gameRunning) return;
+
+        const params = getLevelParams(level);
+        baseSpeed = params.speed;
+
+        // Move Road
+        laneOffset += baseSpeed;
+        if (laneOffset > 40) laneOffset = 0;
+
+        // Move Player
+        if (keys.ArrowLeft && player.x > 5) player.x -= player.speed;
+        if (keys.ArrowRight && player.x < canvas.width - player.width - 5) player.x += player.speed;
+
+        // Level Up Logic
+        // Level up every 500 points, but stop upgrading params after level 10
+        let calculatedLevel = Math.floor(score / POINTS_PER_LEVEL) + 1;
+        if (calculatedLevel > level && level < 10) {
+            level = calculatedLevel;
+            showLevelUp();
+            levelEl.innerText = "LEVEL " + level;
+        } else if (level === 10 && calculatedLevel > 10 && calculatedLevel !== level) {
+             // Just keeping the internal counter for potential future use, 
+             // but functionally we stay at 'Infinite Mode'
+        }
+        
+        // Display Infinite Mode text
+        if(level >= 10) {
+            levelEl.innerText = "LEVEL ∞";
+            levelEl.style.color = "#ff4444";
+        }
+
+        // Spawning
+        // Random chance to skip spawn to prevent impossible walls
+        if (score % params.spawnRate === 0) {
+             spawnEnemy();
+             // Double spawn chance increases with level
+             if(level > 4 && Math.random() > 0.6) {
+                 setTimeout(spawnEnemy, 150);
+             }
+        }
+
+        // Enemy Movement
+        for (let i = 0; i < enemies.length; i++) {
+            let e = enemies[i];
+            e.y += baseSpeed + e.speedOffset;
+
+            // Weaving
+            if(e.weaveSpeed > 0) {
+                e.x += e.weaveSpeed * e.weaveDir;
+                if(Math.abs(e.x - e.laneCenter) > 20) e.weaveDir *= -1;
+            }
+
+            // Collision (w/ 4px hitbox leniency)
+            if (
+                player.x + 4 < e.x + e.width - 4 &&
+                player.x + player.width - 4 > e.x + 4 &&
+                player.y + 4 < e.y + e.height - 4 &&
+                player.y + player.height - 4 > e.y + 4
+            ) {
+                gameOver();
+            }
+
+            if (e.y > canvas.height) {
+                enemies.splice(i, 1);
+                i--;
+            }
+        }
+
+        score++;
+        scoreEl.innerText = "SCORE: " + score;
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // Road
+        ctx.fillStyle = "#222";
+        ctx.fillRect(0,0,canvas.width, canvas.height);
+
+        // Lines
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.6)";
+        ctx.lineWidth = 4;
+        ctx.setLineDash([30, 30]);
+        ctx.lineDashOffset = -laneOffset;
+        
+        for(let i=1; i<=3; i++) {
+            ctx.beginPath();
+            ctx.moveTo((canvas.width / 4) * i, 0);
+            ctx.lineTo((canvas.width / 4) * i, canvas.height);
+            ctx.stroke();
+        }
+
+        // Grass Strips
+        ctx.fillStyle = level >= 10 ? "#330000" : "#0f380f"; // Red grass in infinite mode (evil)
+        ctx.fillRect(0, 0, 10, canvas.height);
+        ctx.fillRect(canvas.width - 10, 0, 10, canvas.height);
+
+        enemies.forEach(e => drawCar(e.x, e.y, e.width, e.height, e.type));
+        drawCar(player.x, player.y, player.width, player.height, 'red');
+    }
+
+    function loop() {
+        if(gameRunning) {
+            update();
+            draw();
+            animationId = requestAnimationFrame(loop);
+        }
+    }
+
+    function startGame() {
+        startScreen.classList.add('hidden');
+        gameOverScreen.classList.add('hidden');
+        gameRunning = true;
+        score = 0;
+        level = 1;
+        enemies = [];
+        player.x = 200;
+        
+        levelEl.innerText = "LEVEL 1";
+        levelEl.style.color = "#44ff44";
+        
+        loop();
+    }
+
+    function gameOver() {
+        gameRunning = false;
+        cancelAnimationFrame(animationId);
+        
+        let finalLvlText = level >= 10 ? "Infinite" : level;
+        finalStatsEl.innerHTML = `Level Reached: <strong>${finalLvlText}</strong><br>Final Score: <strong>${score}</strong>`;
+        
+        gameOverScreen.classList.remove('hidden');
+    }
+
+    // Init draw for background
+    ctx.fillStyle = "#222";
+    ctx.fillRect(0,0,canvas.width, canvas.height);
+
+</script>
+</body>
+</html>
